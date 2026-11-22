@@ -36,6 +36,28 @@ Inside a running Houdini GUI, `hou` is already imported and connected to your
 session - `Session.open()` attaches to it, so a skill can operate on the scene
 you are looking at rather than a throwaway one.
 
+## Installing the skills into Hermes Agent
+
+`tools/export_hermes_skills.py` renders each skill as a Hermes skill: Hermes
+frontmatter (a 60-char description, because the index pays for it every turn),
+a generated *How to Run* and *Actions* table, then this repo's SKILL.md body, plus
+`references/actions.md` with every JSON schema. Names gain a `houdini-` prefix
+(`rendering` is too generic in a big skill index). The code is not copied; the
+installed skill calls this checkout.
+
+```bash
+python tools/export_hermes_skills.py \
+  --dest "$HERMES_HOME/skills/houdini-agent-skills" \
+  --hython "<Houdini>/bin/hython"          # or set $HYTHON
+python tools/export_hermes_skills.py --dest "$HERMES_HOME/skills/houdini-agent-skills" --check
+```
+
+Re-run after pulling: that is the sync, and `--check` exits 1 when an installed
+skill is stale. Each exported folder carries `EXPORTED_FROM.json` (commit, dirty
+flag); a folder without it is never overwritten, and a skill removed from the repo
+is reported as `ORPHAN` rather than deleted. Hermes loads new skills on the next
+session, not the current one.
+
 ## Output contract
 
 ```json

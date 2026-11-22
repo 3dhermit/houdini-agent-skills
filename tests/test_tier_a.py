@@ -415,5 +415,111 @@ class TestPayloadKnobAudit(unittest.TestCase):
         self.assertIn("no _HANDLERS entry", problems[0])
 
 
+def _load_exporter():
+    path = os.path.join(ROOT, "tools", "export_hermes_skills.py")
+    spec = importlib.util.spec_from_file_location("export_hermes_skills", path)
+    assert spec is not None and spec.loader is not None, path
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _frontmatter(text: str) -> dict:
+    """Flat `key: value` read of a SKILL.md header - enough to check the Hermes rules
+    without a YAML dependency (CI runs stdlib only)."""
+    assert text.startswith("---\n"), "frontmatter must start at byte 0"
+    head = text[4:text.index("\n---\n", 4)]
+    out = {}
+    for line in head.splitlines():
+        if line and not line.startswith(" ") and ":" in line:
+            k, v = line.split(":", 1)
+            out[k.strip()] = v.strip().strip('"')
+    return out
+
+
+class TestHermesExport(unittest.TestCase):
+    """tools/export_hermes_skills.py turns repo skills into Hermes skills.
+
+    Hermes pays for each description on every turn and caps the index at 60 chars;
+    the repo's own SKILL.md descriptions run 150-180. A copy would also drift, so
+    the exporter is the sync and --check is the drift alarm.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = _load_exporter()
+
+    def _export(self, dest, *extra):
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            code = self.mod.main(["--dest", dest, "--hython", "HYTHON_X", *extra])
+        return code, buf.getvalue()
+
+    def test_every_skill_has_a_hermes_identity_inside_the_index_rules(self):
+        self.assertEqual(sorted(self.mod.HERMES), sorted(discover()))
+        names = [v["name"] for v in self.mod.HERMES.values()]
+        self.assertEqual(len(names), len(set(names)))
+        for repo_name, ident in self.mod.HERMES.items():
+            with self.subTest(skill=repo_name):
+                self.assertRegex(ident["name"], r"^houdini-[a-z0-9-]+$")
+                self.assertLessEqual(len(ident["name"]), 64)
+                self.assertLessEqual(len(ident["description"]), 60, ident["description"])
+                self.assertTrue(ident["description"].endswith("."))
+
+    def test_render_carries_every_action_and_valid_frontmatter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "skills", "houdini-agent-skills")
+            code, out = self._export(dest)
+            self.assertEqual(code, 0, out)
+            for repo_name, spec in discover().items():
+                ident = self.mod.HERMES[repo_name]
+                sdir = os.path.join(dest, ident["name"])
+                skill_md = pathlib.Path(os.path.join(sdir, "SKILL.md")).read_text(encoding="utf-8")
+                ref = pathlib.Path(os.path.join(sdir, "references", "actions.md")).read_text(encoding="utf-8")
+                fm = _frontmatter(skill_md)
+                with self.subTest(skill=repo_name):
+                    self.assertEqual(fm["name"], ident["name"])
+                    self.assertEqual(fm["description"], ident["description"])
+                    self.assertEqual(fm["version"], spec.meta["version"])
+                    self.assertIn("HYTHON_X", skill_md)
+                    self.assertNotIn("['", skill_md.split("## How to Run")[0],
+                                     "a list leaked into prose as a Python repr")
+                    for action in spec.meta["actions"]:
+                        self.assertIn(f"| `{action}` |", skill_md)
+                        self.assertIn(f"## `{action}`", ref)
+                    self.assertTrue(os.path.isfile(os.path.join(sdir, self.mod.MARKER)))
+
+    def test_check_is_green_after_export_and_red_after_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "skills", "houdini-agent-skills")
+            self.assertEqual(self._export(dest)[0], 0)
+            self.assertEqual(self._export(dest, "--check")[0], 0)
+            victim = os.path.join(dest, "houdini-vex-helper", "SKILL.md")
+            with open(victim, "a", encoding="utf-8") as fh:
+                fh.write("\nhand edit\n")
+            code, out = self._export(dest, "--check")
+            self.assertEqual(code, 1)
+            self.assertIn("houdini-vex-helper", out)
+
+    def test_never_overwrites_a_folder_it_did_not_create(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "skills", "houdini-agent-skills")
+            mine = os.path.join(dest, "houdini-rendering")
+            os.makedirs(mine)
+            with open(os.path.join(mine, "SKILL.md"), "w", encoding="utf-8") as fh:
+                fh.write("someone else's skill")
+            code, out = self._export(dest)
+            self.assertEqual(code, 1)
+            self.assertIn("REFUSED houdini-rendering", out)
+            self.assertEqual(pathlib.Path(os.path.join(mine, "SKILL.md")).read_text(encoding="utf-8"),
+                             "someone else's skill")
+
+    def test_exporter_bakes_in_no_personal_names(self):
+        src = pathlib.Path(os.path.join(ROOT, "tools", "export_hermes_skills.py")).read_text(encoding="utf-8")
+        self.assertNotIn("Jake", src)
+
+
 if __name__ == "__main__":
     unittest.main()
