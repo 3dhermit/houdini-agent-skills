@@ -141,3 +141,100 @@ the old direct set did nothing; `_set_radius` writes the tuple and reports
 - A prim count is not a piece count. `source_prims` is primitives;
   `source_pieces_by_name` counts distinct `@name` values (or `None`, which means
   "nothing declares pieces yet" — not "one piece").
+
+## RBD glue & recursive fracture (live-verified 22.0.368, scene EX_RBDmat)
+
+Hand-driven lessons from a leaning fractured pillar + `rbdbulletsolver` wrapper HDA.
+Numbered 1–3 are stacked failure modes (each masked the next):
+
+1. **Stale constraint lines.** `rbdmaterialfracture`/`rbdconcretefracture`
+   `CONSTRAINT_NETWORK` output ships with pt `P`,`name`,`parentpiece` and pr
+   `_iteridx`,`restlength` only — NO `constraint_name`. Stamp it with an
+   `attribcreate::2.0` (class 1 prim, type 3 string) into the solver's Constraint
+   Geometry input; the string MUST equal the relationship DOP's Data Name inside the
+   wrapper (`constraints/Glue` → `Glue`). Add a second attrib `constraint_type` =
+   `all` so joints resist rotation (position-only glue lets leaning columns sag/snap).
+2. **Double transform via the `xform` string attribute.** An xform SOP with
+   `outputmerge`/`outputattrib` bakes the transform into P *and* writes an `xform`
+   string attrib; `rbdbulletsolver`'s dopimport applies it AGAIN (objects teleport
+   ~pivot distance at f2, every constraint snaps). Strip it before the solver with
+   `attribdelete` (`ptdel`/`primdel`/`vtxdel`/`dtldel` — there is no `strdel`).
+3. **Frozen dopnet replay.** A dopnet SOP with `stdswitcher1=2` loads sim data from
+   disk (`playfilesname`), so re-wiring and `resetsim` change NOTHING — identical
+   bbox numbers every run is the signature. Check `stdswitcher1` early when results
+   refuse to change, but first prove the cache files exist on disk: identical results
+   can also come from cause 8 below with zero cache files.
+
+Diagnosis shortcut: build a minimal scratch control (box → concrete fracture →
+`object_merge` of `CONSTRAINT_NETWORK` → attribcreate stamp → fresh
+`rbdbulletsolver`, `useground=1`). If glue holds there, the wrapper is corrupt —
+`copyTo` a fresh wrapper rather than debugging HDA internals (old wrappers can
+reference deleted DOPs: `positionpath='../Position'` →
+`Required attribute name is missing` cascading as `Invalid source`).
+
+4. **The wrapper's `broken_constraints` SOP output is NOT broken-only.** It emits ALL
+   constraints grouped by fracture level (`fracture1`, `fracture2`). Counting its
+   prims proves nothing — judge glue by piece motion (output bbox across frames).
+5. **Glue breaks IMPLICITLY** (impact vs strength) regardless of
+   `enable_constraintbreaks=0`. Wrapper parms `glue_strength`/`glue_impulse_halflife`
+   default to 1.0 — a dense tall stack snaps every joint by f2. Raise both
+   (1000–1e6); `constraint_reloadfromsops` must stay 0.
+6. **Lean past the critical angle topples however strong the glue**:
+   crit = atan(half_width / (L/2)). A 0.6-wide × 5-tall column is 6.8°; 12–14° falls
+   as a rigid body and no constraint knob saves it. Fix by geometry: widen the base
+   (sizex 1.2 → crit 13.5°; verified motionless 70 frames at 12°), reduce the lean,
+   or note that a ground plane above the piece base acts as a support bracket (a
+   "floor through the middle of the pillar" is often that accidental footing). Set
+   `useground=0` when a plane is wired into Collision Geometry, or Bullet's built-in
+   y=0 plane double-collides mid-height.
+7. `attribcreate::2.0` `type1` is a MENU index and on that node index 3 = **String**,
+   not Float (labels shift per node — resolve via `parmTuple('type1').parmTemplate().menuLabels()`).
+   A String `strength` is silently ignored by the Bullet glue solver; verify with
+   `geo.findPrimAttrib(name).type()` after cooking. Prim-group expressions using
+   `@P.y` on constraint LINE geometry match almost nothing (1/1070 prims) — height-
+   graded glue by group expression is a dead end without VEX.
+8. **Per-level `strength` stamps backfire:** an `attribcreate` Float `strength`
+   covering ALL constraint prims (stamped by fracture-level group `fracture1`/`fracture2`)
+   overrides wrapper `glue_strength` — then the value stops mattering: 100…10000
+   gave byte-identical jigsaw-flush rubble. The attribute's *existence* flips the
+   solver's force-comparison mode. Keep the single wrapper dial; delete stamp nodes
+   to restore value response.
+9. A tall leaning column reads as "glue too strong" when the final footprint ≈
+   column length (it tips as one cracked monolith). Visible breakup needs strength
+   roughly ≥10x lower than the tip-as-one-body value; verify by piece motion +
+   y-histogram, not shaded screenshots (they under-sell separation).
+10. **Recursive fracture = pre-cut hierarchy, not runtime re-cut:** raise
+   `rbdconcretefracture::4.0` `fracturelevel` 2 → 3. Each level adds a constraint
+   group (`fracture1/2/3`) plus finer fragment shells; the ground impact overcomes
+   the finer joints and peels level-3 gravel out of level-1 chunks (verified: porous
+   debris field, wide size variety, ejected small pieces). Joint count balloons:
+   ~1.1k constraint lines at level 2 → ~6.5k at level 3. Tune burst violence with
+   the single `glue_strength` dial; verify with bbox spread per frame + a mid-impact
+   screenshot (shaded stills under-sell separation).
+11. **The constraint branch must reference the pose node, never copy it.** When the
+   constraint chain (matfrac `CONSTRAINT_NETWORK` → its own Transform → the solver's
+   Constraint Geometry input) has an xform whose parms were hand-copied from the
+   pieces' pose node (`lean1`), editing the pose desyncs constraint endpoints from
+   the posed pieces — the glue reads as dead, frozen, or pre-stretched at f1. Fix:
+   channel-reference every transform parm on the constraint-side xform
+   (`parm.setExpression('ch("../lean1/rz")')`; the path inside `ch()` MUST be
+   quoted — unquoted fails with "extra tokens detected in expression"). Then
+   `resetsim` and verify: distance between pieces-geometry and constraint-geometry
+   bbox centers should be <0.05 at rest.
+12. **Scene cleanup is reachability + reference-scanning, never name-matching.** A
+   fracture sandbox (`/obj/EX_RBD`) can coexist with the finished sim for many
+   sessions. To delete safely: (a) walk upstream from the keeper's dopnet `sources`
+   parm via `node.input(i)` (it may return a Node directly — unwrap with
+   `isinstance(x, hou.Node)`) to get the live object set; (b) before deleting
+   anything else, scan `hou.node('/').allSubChildren()` — for each non-keeper, every
+   parm tuple: `parm.evalAsString()` containing another object's path proves a
+   reference (`geo`/`soppath`/`objpath` parms), and `hou.hda.containsHDAInstance(n)`
+   + `hou.hda.installedHDAs()` counts HDA copies (a bare `installedHDAs()` list is
+   NOT instances — count 5 there while 0 instances existed); (c) an HDA wrapper's
+   internal `sopref` parms pointing at deleted objects resolve to **None with no
+   error** — cook the survivor and check output is unchanged before trusting it.
+   Verify deletions with `hou.node(path) is None` and a per-frame output-bbox sweep
+   identical to pre-delete. Houdini's built-in dead-reference cleanup
+   (`hou.session.removeDanglingNodeReferences()`) may be absent from a trimmed
+   scripting namespace — do the scan yourself. Always versioned-save-as before and
+   after (v3 → v4), never overwrite.
