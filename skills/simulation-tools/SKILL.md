@@ -238,3 +238,25 @@ reference deleted DOPs: `positionpath='../Position'` →
    (`hou.session.removeDanglingNodeReferences()`) may be absent from a trimmed
    scripting namespace — do the scan yourself. Always versioned-save-as before and
    after (v3 → v4), never overwrite.
+13. **A per-frame check counts only if it measures the node that carries the sim.**
+   A sweep printing identical prim counts and identical bbox at frames 1/50/100 is
+   proof you read a pre-solver static SOP, not proof of a stable sim — a real collapse
+   grows x/z spread and compresses y toward the ground plane, so print stats PER FRAME
+   and demand that they change. After a fresh hip load, re-derive node paths in the
+   same call (`o.allSubChildren()` + type/name filter): a node name carried from
+   session memory returns None on disk (`rbdconfig` did not exist in the
+   Bullet-Studios network — real names were `hs_rbd`, `matfrac`, `hs_glueprop`), and a
+   None mid-script silently aborts the rest of the sweep, which then reads as a broken
+   scene. Round-trip proof for any save claim, in one pass: save to an ABSOLUTE path →
+   `ls`/md5 the real directory (relative saves follow the process HOME — a wrong
+   directory looks like a corrupt file) → `hou.hipFile.load(path,
+   suppress_save_prompt=True)` (`ignore_save_prompt` does not exist;
+   `hou.hipFile.name()` is the current file) → press `resetsim` → frame sweep +
+   read-back. Two saves of one session md5 differently by design (embedded
+   timestamps) — never read that as corruption.
+14. **A pieces-below-ground bbox is undiagnosed, not a verdict.** Before calling a
+   fall-through a bug, read the ground/collision SOP's actual height and the dopnet's
+   `collision_object` source: a piece pile resting at y≈-4 when the floor plane is at
+   y≈-4 is correct physics, while collision parms pointing at a deleted/moved object
+   is the real fault. Compare piece y-extent to the measured ground bbox — never to an
+   assumed y=0.
